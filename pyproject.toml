@@ -1,0 +1,14 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "hotspring-pool-rank"
+version = "0.1.0"
+description = "Hotspring pool fine-ranking, mineral diversity mixing, and refill freshness reranking engine"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[tool.setuptools.packages.find]
+where = ["src"]

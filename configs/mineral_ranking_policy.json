@@ -1,0 +1,38 @@
+{
+  "policy_version": 1,
+  "policy_tag": "weekend-wellness-v1",
+  "weights": {
+    "base_logit": 1.0,
+    "mineral_match": 1.35,
+    "temp_fit": 0.95,
+    "crowd_comfort": 0.85,
+    "ppm_z_weight": 0.45
+  },
+  "calibration": {
+    "temperature": 1.25,
+    "ood_energy_threshold": -0.35,
+    "min_spa_intent_score": 0.25,
+    "decimal_quantum": "0.00000001"
+  },
+  "diversity": {
+    "sliding_window_size": 2,
+    "max_consecutive_same_mineral": 1,
+    "target_slots": 7,
+    "mineral_shares": {
+      "sulfur": 0.29,
+      "bicarbonate": 0.28,
+      "radon": 0.22,
+      "saline": 0.21
+    }
+  },
+  "freshness": {
+    "decay_half_life_hours": 6.0,
+    "freshness_blend_alpha": 0.35,
+    "max_stale_hours": 36.0
+  },
+  "welford_priors": {
+    "mineral_ppm": {"count": 120, "mean": 1850.0, "m2": 58800000.0},
+    "temp_delta_c": {"count": 120, "mean": 1.6, "m2": 192.0},
+    "occupancy_ratio": {"count": 120, "mean": 0.48, "m2": 6.0}
+  }
+}

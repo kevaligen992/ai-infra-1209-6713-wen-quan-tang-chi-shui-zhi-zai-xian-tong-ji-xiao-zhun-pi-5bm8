@@ -1,0 +1,86 @@
+{
+  "ood_non_spa_request": {
+    "request_id": "REQ-DEGRADED-OOD",
+    "guest_id": "GUEST-0009",
+    "query_text": "indoor ski lift pass and arcade game tokens",
+    "mineral_preference": "any",
+    "temp_min_c": 37.0,
+    "temp_max_c": 42.0,
+    "crowd_tolerance": 0.80,
+    "booking_utc": "2026-12-06T08:30:00Z",
+    "target_slots": 5
+  },
+  "extreme_logit_and_constant_pools": [
+    {
+      "pool_id": "POOL-EXT-01",
+      "pool_name": "极端高分恒定硫泉",
+      "mineral_type": "sulfur",
+      "mineral_ppm": 100000.01,
+      "water_temp_c": 40.0,
+      "occupancy_ratio": 0.50,
+      "capacity": 20,
+      "base_logit": 520.0,
+      "latest_refill_utc": "2026-12-06T08:00:00Z",
+      "drain_windows": []
+    },
+    {
+      "pool_id": "POOL-EXT-02",
+      "pool_name": "极端低分恒定碳酸泉",
+      "mineral_type": "bicarbonate",
+      "mineral_ppm": 100000.01,
+      "water_temp_c": 40.0,
+      "occupancy_ratio": 0.50,
+      "capacity": 20,
+      "base_logit": -540.0,
+      "latest_refill_utc": "2026-12-06T07:00:00Z",
+      "drain_windows": []
+    },
+    {
+      "pool_id": "POOL-EXT-03",
+      "pool_name": "清池起点边界氡泉",
+      "mineral_type": "radon",
+      "mineral_ppm": 100000.01,
+      "water_temp_c": 40.0,
+      "occupancy_ratio": 0.50,
+      "capacity": 20,
+      "base_logit": 12.0,
+      "latest_refill_utc": "2026-12-06T04:00:00Z",
+      "drain_windows": [
+        {
+          "drain_start": "2026-12-06T08:30:00Z",
+          "refill_end": "2026-12-06T10:30:00Z",
+          "reason": "exact_start_boundary_drain"
+        }
+      ]
+    },
+    {
+      "pool_id": "POOL-EXT-04",
+      "pool_name": "换水完成边界盐泉",
+      "mineral_type": "saline",
+      "mineral_ppm": 100000.01,
+      "water_temp_c": 40.0,
+      "occupancy_ratio": 0.50,
+      "capacity": 20,
+      "base_logit": 8.5,
+      "latest_refill_utc": "2026-12-06T08:30:00Z",
+      "drain_windows": [
+        {
+          "drain_start": "2026-12-06T06:30:00Z",
+          "refill_end": "2026-12-06T08:30:00Z",
+          "reason": "exact_end_boundary_reopen"
+        }
+      ]
+    }
+  ],
+  "stale_policy_attempt": {
+    "expected_version": 0,
+    "policy_tag": "stale-overwrite-attempt",
+    "weights": {
+      "base_logit": 0.5,
+      "mineral_match": 0.5,
+      "temp_fit": 0.5,
+      "crowd_comfort": 0.5,
+      "ppm_z_weight": 0.2
+    }
+  }
+}

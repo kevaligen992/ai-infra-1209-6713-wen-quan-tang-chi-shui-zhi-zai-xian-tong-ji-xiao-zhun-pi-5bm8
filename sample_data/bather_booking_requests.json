@@ -1,0 +1,24 @@
+[
+  {
+    "request_id": "REQ-WKND-001",
+    "guest_id": "GUEST-8821",
+    "query_text": "周末康养温泉硫磺与碳酸交替浸泡",
+    "mineral_preference": "sulfur",
+    "temp_min_c": 38.5,
+    "temp_max_c": 42.0,
+    "crowd_tolerance": 0.65,
+    "booking_utc": "2026-12-06T08:30:00Z",
+    "target_slots": 7
+  },
+  {
+    "request_id": "REQ-WKND-002",
+    "guest_id": "GUEST-9045",
+    "query_text": "关节舒缓氡泉与海盐热疗池预约",
+    "mineral_preference": "radon",
+    "temp_min_c": 37.5,
+    "temp_max_c": 41.5,
+    "crowd_tolerance": 0.50,
+    "booking_utc": "2026-12-06T16:30:00+08:00",
+    "target_slots": 6
+  }
+]

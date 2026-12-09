@@ -1,0 +1,47 @@
+{
+  "schedule_version": 1,
+  "interval_semantics": "half_open_utc",
+  "timezone_default": "UTC",
+  "mineral_catalog": {
+    "sulfur": {
+      "therapeutic_focus": "skin_circulation",
+      "optimal_temp_c": [39.5, 42.5],
+      "max_continuous_drain_hours": 3.0
+    },
+    "bicarbonate": {
+      "therapeutic_focus": "skin_smooth_recovery",
+      "optimal_temp_c": [38.0, 41.0],
+      "max_continuous_drain_hours": 2.5
+    },
+    "radon": {
+      "therapeutic_focus": "joint_relief",
+      "optimal_temp_c": [37.5, 40.5],
+      "max_continuous_drain_hours": 4.0
+    },
+    "saline": {
+      "therapeutic_focus": "muscle_warmth",
+      "optimal_temp_c": [40.0, 43.0],
+      "max_continuous_drain_hours": 2.0
+    }
+  },
+  "standard_cleaning_windows": [
+    {
+      "pool_id": "POOL-SUL-01",
+      "drain_start": "2026-12-06T06:00:00Z",
+      "refill_end": "2026-12-06T08:00:00Z",
+      "reason": "morning_sulfur_descaling"
+    },
+    {
+      "pool_id": "POOL-BIC-02",
+      "drain_start": "2026-12-06T12:00:00+08:00",
+      "refill_end": "2026-12-06T14:00:00+08:00",
+      "reason": "midday_carbonate_flush"
+    },
+    {
+      "pool_id": "POOL-RAD-01",
+      "drain_start": "2026-12-06T09:00:00Z",
+      "refill_end": "2026-12-06T11:30:00Z",
+      "reason": "radon_chamber_sanitization"
+    }
+  ]
+}

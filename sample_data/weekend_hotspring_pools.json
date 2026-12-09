@@ -1,0 +1,128 @@
+[
+  {
+    "pool_id": "POOL-SUL-01",
+    "pool_name": "云雾硫磺静泡池",
+    "mineral_type": "sulfur",
+    "mineral_ppm": 2480.0,
+    "water_temp_c": 41.2,
+    "occupancy_ratio": 0.35,
+    "capacity": 24,
+    "base_logit": 2.45,
+    "latest_refill_utc": "2026-12-06T08:00:00Z",
+    "drain_windows": [
+      {
+        "drain_start": "2026-12-06T06:00:00Z",
+        "refill_end": "2026-12-06T08:00:00Z",
+        "reason": "morning_sulfur_descaling"
+      }
+    ]
+  },
+  {
+    "pool_id": "POOL-SUL-02",
+    "pool_name": "松林微硫养生池",
+    "mineral_type": "sulfur",
+    "mineral_ppm": 2150.0,
+    "water_temp_c": 40.5,
+    "occupancy_ratio": 0.42,
+    "capacity": 18,
+    "base_logit": 2.15,
+    "latest_refill_utc": "2026-12-06T05:30:00Z",
+    "drain_windows": []
+  },
+  {
+    "pool_id": "POOL-SUL-03",
+    "pool_name": "崖边火山硫泉",
+    "mineral_type": "sulfur",
+    "mineral_ppm": 2720.0,
+    "water_temp_c": 42.0,
+    "occupancy_ratio": 0.55,
+    "capacity": 16,
+    "base_logit": 1.98,
+    "latest_refill_utc": "2026-12-06T03:00:00Z",
+    "drain_windows": []
+  },
+  {
+    "pool_id": "POOL-BIC-01",
+    "pool_name": "竹影重碳酸美肌池",
+    "mineral_type": "bicarbonate",
+    "mineral_ppm": 1960.0,
+    "water_temp_c": 39.4,
+    "occupancy_ratio": 0.30,
+    "capacity": 28,
+    "base_logit": 2.38,
+    "latest_refill_utc": "2026-12-06T07:30:00Z",
+    "drain_windows": []
+  },
+  {
+    "pool_id": "POOL-BIC-02",
+    "pool_name": "溪畔苏打柔肤池",
+    "mineral_type": "bicarbonate",
+    "mineral_ppm": 1790.0,
+    "water_temp_c": 38.8,
+    "occupancy_ratio": 0.25,
+    "capacity": 20,
+    "base_logit": 2.05,
+    "latest_refill_utc": "2026-12-06T06:00:00Z",
+    "drain_windows": [
+      {
+        "drain_start": "2026-12-06T12:00:00+08:00",
+        "refill_end": "2026-12-06T14:00:00+08:00",
+        "reason": "midday_carbonate_flush"
+      }
+    ]
+  },
+  {
+    "pool_id": "POOL-RAD-01",
+    "pool_name": "石窟氡泉理疗池",
+    "mineral_type": "radon",
+    "mineral_ppm": 1420.0,
+    "water_temp_c": 39.0,
+    "occupancy_ratio": 0.22,
+    "capacity": 14,
+    "base_logit": 2.25,
+    "latest_refill_utc": "2026-12-06T06:30:00Z",
+    "drain_windows": [
+      {
+        "drain_start": "2026-12-06T09:00:00Z",
+        "refill_end": "2026-12-06T11:30:00Z",
+        "reason": "radon_chamber_sanitization"
+      }
+    ]
+  },
+  {
+    "pool_id": "POOL-RAD-02",
+    "pool_name": "幽谷低氡缓释池",
+    "mineral_type": "radon",
+    "mineral_ppm": 1310.0,
+    "water_temp_c": 38.2,
+    "occupancy_ratio": 0.38,
+    "capacity": 16,
+    "base_logit": 1.88,
+    "latest_refill_utc": "2026-12-06T07:00:00Z",
+    "drain_windows": []
+  },
+  {
+    "pool_id": "POOL-SAL-01",
+    "pool_name": "盐雾海盐温矿池",
+    "mineral_type": "saline",
+    "mineral_ppm": 3180.0,
+    "water_temp_c": 41.6,
+    "occupancy_ratio": 0.44,
+    "capacity": 22,
+    "base_logit": 2.12,
+    "latest_refill_utc": "2026-12-06T08:15:00Z",
+    "drain_windows": []
+  },
+  {
+    "pool_id": "POOL-SAL-02",
+    "pool_name": "深井高盐热疗池",
+    "mineral_type": "saline",
+    "mineral_ppm": 3420.0,
+    "water_temp_c": 42.2,
+    "occupancy_ratio": 0.60,
+    "capacity": 15,
+    "base_logit": 1.72,
+    "latest_refill_utc": "2026-12-06T01:00:00Z",
+    "drain_windows": []
+  }
+]

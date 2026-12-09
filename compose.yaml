@@ -1,0 +1,17 @@
+services:
+  hotspring-pool-rank:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "19213:8000"
+    environment:
+      HPR_HOST: "0.0.0.0"
+      HPR_PORT: "8000"
+      HPR_DB_PATH: "/app/data/hotspring_rank.sqlite3"
+    volumes:
+      - hpr_rank_data:/app/data
+    restart: unless-stopped
+
+volumes:
+  hpr_rank_data:
