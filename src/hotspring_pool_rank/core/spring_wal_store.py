@@ -429,6 +429,28 @@ class SpringWalStore:
                 row = self._conn.execute("SELECT COUNT(*) FROM spring_stage_cache WHERE stage_name = ?;", (stage_name,)).fetchone()
             return int(row[0]) if row else 0
 
+    def get_audit_slate(self, slate_id: str) -> dict[str, Any] | None:
+        """Fetch one archived slate record by deterministic slate id (original payload)."""
+        with self._lock:
+            row = self._conn.execute(
+                """
+                SELECT slate_id, request_id, config_hash, policy_version, status_code, payload_json, created_utc
+                FROM spring_audit_slates WHERE slate_id = ?;
+                """,
+                (slate_id,),
+            ).fetchone()
+            if row is None:
+                return None
+            return {
+                "slate_id": str(row[0]),
+                "request_id": str(row[1]),
+                "config_hash": str(row[2]),
+                "policy_version": int(row[3]),
+                "status_code": str(row[4]),
+                "payload": json.loads(row[5]),
+                "created_utc": str(row[6]),
+            }
+
     def save_audit_slate(
         self,
         slate_id: str,
@@ -437,27 +459,38 @@ class SpringWalStore:
         policy_version: int,
         status_code: str,
         payload: dict[str, Any],
-    ) -> None:
+    ) -> bool:
+        """Archive a slate exactly once per slate_id.
+
+        Timeout retries re-execute the same deterministic ranking and arrive with the
+        same slate_id. The first issued record is the authoritative original: a
+        conflicting insert is ignored (``ON CONFLICT DO NOTHING``) so a retry can never
+        overwrite the archived original or its ``created_utc``. Returns True when a new
+        row was inserted and False when the original row was already present.
+        """
         now = utc_now_iso()
         serialized = json.dumps(payload, sort_keys=True, ensure_ascii=False)
         with self._lock:
             self._conn.execute("BEGIN IMMEDIATE;")
             try:
+                existing = self._conn.execute(
+                    "SELECT 1 FROM spring_audit_slates WHERE slate_id = ?;",
+                    (slate_id,),
+                ).fetchone()
+                if existing is not None:
+                    # Keep the original row untouched; commit the (read-only) immediate txn.
+                    self._conn.execute("COMMIT;")
+                    return False
                 self._conn.execute(
                     """
                     INSERT INTO spring_audit_slates
                         (slate_id, request_id, config_hash, policy_version, status_code, payload_json, created_utc)
                     VALUES (?, ?, ?, ?, ?, ?, ?)
-                    ON CONFLICT(slate_id) DO UPDATE SET
-                        config_hash = excluded.config_hash,
-                        policy_version = excluded.policy_version,
-                        status_code = excluded.status_code,
-                        payload_json = excluded.payload_json,
-                        created_utc = excluded.created_utc;
                     """,
                     (slate_id, request_id, config_hash, int(policy_version), status_code, serialized, now),
                 )
                 self._conn.execute("COMMIT;")
+                return True
             except Exception:
                 if self._conn.in_transaction:
                     self._conn.execute("ROLLBACK;")

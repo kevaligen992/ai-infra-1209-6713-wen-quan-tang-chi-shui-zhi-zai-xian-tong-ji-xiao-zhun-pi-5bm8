@@ -31,6 +31,7 @@ class SlateAuditBundle:
     rejected_inputs: tuple[dict[str, str], ...]
     created_utc: str
     storage_mode: str
+    idempotent_replay: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -49,7 +50,30 @@ class SlateAuditBundle:
             "rejected_inputs": list(self.rejected_inputs),
             "created_utc": self.created_utc,
             "storage_mode": self.storage_mode,
+            "idempotent_replay": self.idempotent_replay,
         }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any], *, idempotent_replay: bool = False) -> "SlateAuditBundle":
+        """Reconstruct a bundle from an archived payload (lists become tuples)."""
+        return cls(
+            slate_id=str(data["slate_id"]),
+            request_id=str(data["request_id"]),
+            config_hash=str(data["config_hash"]),
+            policy_version=int(data["policy_version"]),
+            status_code=str(data["status_code"]),
+            ood_reason=str(data.get("ood_reason", "")),
+            helmholtz_energy=float(data.get("helmholtz_energy", 0.0)),
+            decimal_prob_sum=str(data.get("decimal_prob_sum", "1.00000000")),
+            consecutive_mineral_violations=int(data.get("consecutive_mineral_violations", 0)),
+            quota_allocation=dict(data.get("quota_allocation", {})),
+            ranked_slate=tuple(dict(row) for row in data.get("ranked_slate", [])),
+            excluded_pools=tuple(dict(row) for row in data.get("excluded_pools", [])),
+            rejected_inputs=tuple(dict(row) for row in data.get("rejected_inputs", [])),
+            created_utc=str(data["created_utc"]),
+            storage_mode=str(data.get("storage_mode", "")),
+            idempotent_replay=idempotent_replay,
+        )
 
 
 @dataclass(frozen=True)

@@ -55,3 +55,35 @@
   - `ERR_STALE_POLICY_VERSION`：乐观锁期望版本号与当前生效版本号不匹配（HTTP 409）
   - `ERR_CONFIG_HASH_MISMATCH`：归档阶段传入了过期配置指纹的中间结果
   - `ERR_ATOMIC_EXPORT_FAILED`：原子导出目标目录不可写
+
+## 4. 预约入口批不变性、重试幂等、内存预算与临时闭池分诊
+
+### 4.1 候补汤池拆批/乱序/空槽不变性（`booking_entry`）
+- 入口接受四种等价布局：池记录数组；分片数组 `[[...], ...]`；`{"batches|shards|waitlist_batches": [...]}`；以及在任意位置插入的空槽（`None`、`{}`）与 `valid_mask=False` 动态填充槽。
+- 所有布局先归并为同一规范逻辑批：坏行/重复 `pool_id` 隔离至 `rejected_pools`，空槽计数跳过，掩码槽全程屏蔽；有效池按 `pool_id` 升序规范化以保证浮点归约位稳定。
+- 泉质分（Welford `z_mineral_ppm/z_temp_delta_c/z_occupancy_ratio`）使用**整批单一 Welford 银行**（或经 `merge_welford_banks` 合并各分片累加器，Chan 并行公式），再冻结变换所有池；`normalization="policy_priors"` 时改用策略冻结先验，与主引擎路径一致。
+- 不变式：同一请求在「整批 / 乱序 / 分批 / 夹空槽」下，各有效池泉质分逐项一致（容差 `1e-12`），`final_pool_ids` 终排名单严格相同，`invariant_fingerprint` 相同。
+
+### 4.2 已发排单超时重试幂等
+- `slate_id = SLATE-<sha256(request_id|config_hash|booking_utc[|scope])[:16]>` 为确定性身份；归档表对 `slate_id` 只插入一次（`ON CONFLICT DO NOTHING` 等价的先查后插事务）。
+- 超时重试（同请求体/同 `slate_id`）不得覆盖原件：首条记录的 `payload_json` 与 `created_utc` 保持不变，服务层返回从原件重建的 `SlateAuditBundle` 并置 `idempotent_replay=true`；HTTP 响应头 `X-Idempotent-Replay: true`。
+- 临时闭池改派（reroute）使用独立 `idempotency_scope=temp-closure:<closure_id>`，与常规排单分账去重。
+
+### 4.3 万笔周末预约评分内存预算
+- `run_weekend_scoring_batch(request_count=10000)` 以生成器逐笔流式执行解析→精排→打散→换水重排，不保留逐笔结果（仅紧凑 `StreamScoreRow` 聚合、计数与滚动 checksum），不写 SQLite、不启用阶段缓存。
+- 验收口径：`tracemalloc` 峰值 Python 分配 `< 32 MiB`（实测约 `0.8 MiB`）；CLI `bench` 输出 `peak_tracemalloc_mb/peak_memory_mb/peak_rss_mb/within_memory_limit`，默认上限 `memory_limit_mb=32`。
+
+### 4.4 清池规则并发回滚与版本快照
+- 每次排单在入口处一次性解析当前生效 `RankingPolicyConfig`（含 `cleaning_windows` 与 `config_hash`），全管线与归档绑定同一快照；回滚提交后的新请求必然读到回滚目标版本，失效钩子清空三阶段缓存与有界 LRU。
+- 不变式：绑定闭池修订 `config_hash` 的任何终排单都不得包含该闭池（半开区间 `[drain_start, refill_end)` 命中）；回滚到无该闭池规则的版本后，新排单使用回滚规则。`fault-replay` 以多线程发布/回滚风暴 + 排单线程确定性复放并全量扫描归档校验。
+
+### 4.5 临时闭池分诊（不等整批复核即可开场）
+- 临时闭池是带 `closure_id/pool_id/[drain_start, refill_end)` 的运维覆盖层，不修改策略版本与 `config_hash`，通过 `extra_cleaning_windows` 叠加到换水过滤。
+- 逐预约判定：闭池时刻不覆盖预约 `booking_utc`，或闭池不在该预约当前终排单中 → `ISSUE_NOW`（照常归档发单）；命中且在单中，`mode=classify` → `HOLD_REVIEW`，`mode=reroute` → 叠加闭池重排，有替代槽则 `REROUTED` 并归档改派单，无替代 → `HOLD_REVIEW/NO_REPLACEMENT_AVAILABLE`；请求非法 → `INVALID_REQUEST` 隔离不阻塞整批。
+- 报告字段：`ClosureTriageReport{total_requests, issue_now_count, hold_review_count, rerouted_count, invalid_request_count, decisions[]}`。
+
+### 4.6 新增错误码
+- `ERR_INVALID_WAITLIST_LAYOUT` / `ERR_INVALID_WAITLIST_SLOT` / `ERR_NO_VALID_WAITLIST_POOLS`：候补入口布局非法或无有效池。
+- `ERR_INVALID_NORMALIZATION`：泉质归一化模式不在 `{whole_batch, policy_priors}`。
+- `ERR_INVALID_CLOSURE` / `ERR_EMPTY_CLOSURE_WINDOW` / `ERR_INVALID_TRIAGE_MODE` / `ERR_INVALID_TRIAGE_REQUESTS`：临时闭池或分诊载荷非法。
+- `ERR_INVALID_BATCH_PAYLOAD`：批量评分请求缺少 `requests`/`pools` 数组。

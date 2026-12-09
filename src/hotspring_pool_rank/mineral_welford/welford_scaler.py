@@ -130,6 +130,27 @@ def fit_welford_bank(
     return bank
 
 
+def merge_welford_banks(
+    banks: Iterable[dict[str, OnlineWelfordAccumulator]],
+) -> dict[str, OnlineWelfordAccumulator]:
+    """Merge independently fitted per-shard Welford banks via Chan's parallel formula.
+
+    Enables partitioned/streaming waitlist ingestion: each shard fits its own bank with
+    a single pass, then the shard banks are merged into one global frozen bank whose
+    statistics equal (to floating-point rounding) a single pass over the whole batch.
+    """
+    merged: dict[str, OnlineWelfordAccumulator] | None = None
+    for bank in banks:
+        if merged is None:
+            merged = {key: OnlineWelfordAccumulator(key, acc.count, acc.mean, acc.m2) for key, acc in bank.items()}
+            continue
+        for key in FEATURE_KEYS:
+            merged[key] = merged[key].merge(bank[key])
+    if merged is None:
+        return {key: OnlineWelfordAccumulator(feature_name=key) for key in FEATURE_KEYS}
+    return merged
+
+
 def transform_with_frozen_bank(
     samples: Iterable[MineralFeatureSample],
     bank: dict[str, OnlineWelfordAccumulator],

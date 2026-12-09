@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import threading
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -14,6 +16,9 @@ from hotspring_pool_rank.spring_div_mix.contracts import DiversityMixResult
 from .contracts import AuditArchiveError, AuditHealthSummary, SlateAuditBundle
 from .slate_archiver import assemble_audit_bundle, compute_health_summary, payload_sha256
 
+#: Upper bound on cached audit query pages so a 10k-booking burst cannot grow heap unbounded.
+DEFAULT_QUERY_CACHE_MAX_ENTRIES = 64
+
 
 def build_slate_audit_bundle(
     policy: RankingPolicyConfig,
@@ -22,6 +27,7 @@ def build_slate_audit_bundle(
     rerank_result: FreshnessRerankResult | None,
     rejected_inputs: Sequence[dict[str, str]] = (),
     booking_utc_str: str = "",
+    idempotency_scope: str = "",
 ) -> SlateAuditBundle:
     """Build a SlateAuditBundle validated against active policy config_hash."""
     return assemble_audit_bundle(
@@ -31,24 +37,39 @@ def build_slate_audit_bundle(
         rerank_result=rerank_result,
         rejected_inputs=rejected_inputs,
         booking_utc_str=booking_utc_str,
+        idempotency_scope=idempotency_scope,
     )
 
 
 class SoakRankAuditService:
-    """Archives ranked pool slates in SQLite WAL and exports atomic JSON snapshots."""
+    """Archives ranked pool slates in SQLite WAL and exports atomic JSON snapshots.
 
-    def __init__(self, store: SpringWalStore) -> None:
+    Archival is idempotent by deterministic ``slate_id``: a timeout retry of an already
+    issued slate replays the stored original instead of overwriting it.
+    """
+
+    def __init__(
+        self,
+        store: SpringWalStore,
+        query_cache_max_entries: int = DEFAULT_QUERY_CACHE_MAX_ENTRIES,
+    ) -> None:
         self.store = store
-        self._query_cache: dict[tuple[str, int, str], list[dict[str, Any]]] = {}
+        self._query_cache: "OrderedDict[tuple[str, int, str], list[dict[str, Any]]]" = OrderedDict()
+        self._query_cache_max = max(1, int(query_cache_max_entries))
+        self._cache_lock = threading.RLock()
         self.active_config_hash: str = ""
         self.invalidation_count: int = 0
+        # Counters for idempotent retry observability.
+        self.inserted_slate_count: int = 0
+        self.replayed_slate_count: int = 0
 
     def invalidate_on_config_change(self, new_config_hash: str, _new_version: int = 0) -> None:
         """Invalidate cached audit summaries when policy config_hash changes."""
-        if new_config_hash != self.active_config_hash:
-            self._query_cache.clear()
-            self.active_config_hash = new_config_hash
-            self.invalidation_count += 1
+        with self._cache_lock:
+            if new_config_hash != self.active_config_hash:
+                self._query_cache.clear()
+                self.active_config_hash = new_config_hash
+                self.invalidation_count += 1
 
     def record_slate(
         self,
@@ -58,7 +79,16 @@ class SoakRankAuditService:
         rerank_result: FreshnessRerankResult | None,
         rejected_inputs: Sequence[dict[str, str]] = (),
         booking_utc_str: str = "",
+        idempotency_scope: str = "",
     ) -> SlateAuditBundle:
+        """Archive a slate once; on retry return the original archived bundle.
+
+        The deterministic ``slate_id`` binds request, active config hash and booking
+        instant (plus an optional operational scope). A repeated call (typical of an
+        at-least-once timeout retry) never overwrites the first issued record: the
+        stored original payload is reconstructed and returned with
+        ``idempotent_replay=True``.
+        """
         bundle = assemble_audit_bundle(
             policy=policy,
             fine_result=fine_result,
@@ -66,8 +96,9 @@ class SoakRankAuditService:
             rerank_result=rerank_result,
             rejected_inputs=rejected_inputs,
             booking_utc_str=booking_utc_str,
+            idempotency_scope=idempotency_scope,
         )
-        self.store.save_audit_slate(
+        inserted = self.store.save_audit_slate(
             slate_id=bundle.slate_id,
             request_id=bundle.request_id,
             config_hash=bundle.config_hash,
@@ -75,9 +106,28 @@ class SoakRankAuditService:
             status_code=bundle.status_code,
             payload=bundle.to_dict(),
         )
-        self._query_cache.clear()
-        self.active_config_hash = policy.config_hash
+        with self._cache_lock:
+            self._query_cache.clear()
+            self.active_config_hash = policy.config_hash
+
+        if inserted:
+            self.inserted_slate_count += 1
+            return bundle
+
+        # Retry path: the original issued row must win. Reconstruct it verbatim.
+        original_row = self.store.get_audit_slate(bundle.slate_id)
+        self.replayed_slate_count += 1
+        if original_row is not None:
+            return SlateAuditBundle.from_dict(original_row["payload"], idempotent_replay=True)
+        # Defensive fallback (row vanished between calls): keep the freshly assembled one.
         return bundle
+
+    def get_recorded_slate(self, slate_id: str) -> SlateAuditBundle | None:
+        """Return the archived original bundle for a slate id, or None."""
+        row = self.store.get_audit_slate(slate_id)
+        if row is None:
+            return None
+        return SlateAuditBundle.from_dict(row["payload"])
 
     def query_slates(
         self,
@@ -93,12 +143,17 @@ class SoakRankAuditService:
             self.active_config_hash = active_config_hash
 
         cache_key = (active_config_hash, int(limit), slate_id or "")
-        cache_hit = cache_key in self._query_cache
-        if cache_hit:
-            records = self._query_cache[cache_key]
-        else:
-            records = self.store.list_audit_slates(limit=limit, slate_id=slate_id)
-            self._query_cache[cache_key] = records
+        with self._cache_lock:
+            cache_hit = cache_key in self._query_cache
+            if cache_hit:
+                self._query_cache.move_to_end(cache_key)
+                records = self._query_cache[cache_key]
+            else:
+                records = self.store.list_audit_slates(limit=limit, slate_id=slate_id)
+                self._query_cache[cache_key] = records
+                self._query_cache.move_to_end(cache_key)
+                while len(self._query_cache) > self._query_cache_max:
+                    self._query_cache.popitem(last=False)
 
         summary: AuditHealthSummary = compute_health_summary(records, active_config_hash=active_config_hash)
         return {

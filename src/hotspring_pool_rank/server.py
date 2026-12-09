@@ -7,10 +7,17 @@ import os
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 from urllib.parse import parse_qs, urlparse
 
-from hotspring_pool_rank.bather_ctx_in import BatherContextService, BatherInputError
+from hotspring_pool_rank.bather_ctx_in import BatherContextService, BatherInputError, parse_booking_request
+from hotspring_pool_rank.bather_ctx_in.service import parse_pool_catalog
+from hotspring_pool_rank.booking_entry import (
+    BookingEntryError,
+    ClosureTriageService,
+    WaitlistEntryService,
+    run_weekend_scoring_batch,
+)
 from hotspring_pool_rank.core import OptimisticLockError, SpringWalStore, StorageWriteError
 from hotspring_pool_rank.refill_time_rerank import FreshnessRerankError, RefillTimeRerankService
 from hotspring_pool_rank.soak_fine_score import FineScoringError, SoakFineScoreService
@@ -22,6 +29,9 @@ ROUTE_TABLE: list[dict[str, str]] = [
     {"method": "GET", "path": "/healthz", "summary": "Liveness and active policy config_hash check"},
     {"method": "GET", "path": "/routes", "summary": "Supported HTTP endpoint inventory"},
     {"method": "POST", "path": "/api/spring/rank", "summary": "Execute fine-rank, diversity mix, and refill freshness rerank"},
+    {"method": "POST", "path": "/api/spring/rank/waitlist", "summary": "Split/shuffled/padded waitlist entry with whole-batch mineral invariance"},
+    {"method": "POST", "path": "/api/spring/rank/batch", "summary": "Memory-bounded streaming scoring for a batch of weekend reservations"},
+    {"method": "POST", "path": "/api/spring/closure/triage", "summary": "Temporary closure triage: classify bookings that can still issue now"},
     {"method": "POST", "path": "/api/spring/policy/publish", "summary": "Optimistic-locked policy version publish"},
     {"method": "POST", "path": "/api/spring/policy/rollback", "summary": "Optimistic-locked policy version rollback"},
     {"method": "GET", "path": "/api/spring/audit", "summary": "Query archived ranked slates and diversity/freshness summary"},
@@ -48,6 +58,11 @@ class HotspringRankingEngine:
         self.div_mixer = SpringDiversityService()
         self.fresh_reranker = RefillTimeRerankService()
         self.audit_service = SoakRankAuditService(store=self.store)
+        self.waitlist_entry = WaitlistEntryService(
+            div_service=self.div_mixer,
+            rerank_service=self.fresh_reranker,
+        )
+        self.triage_service = ClosureTriageService(audit_service=self.audit_service)
 
         self.cfg_vault.register_stage_invalidator("soak_fine_score", self.fine_scorer.invalidate_on_config_change)
         self.cfg_vault.register_stage_invalidator("refill_time_rerank", self.fresh_reranker.invalidate_on_config_change)
@@ -148,6 +163,134 @@ class HotspringRankingEngine:
         )
         return receipt.to_dict()
 
+    def rank_waitlist(
+        self,
+        raw_request: dict[str, Any],
+        raw_waitlist: Any,
+        normalization: str = "whole_batch",
+    ) -> dict[str, Any]:
+        """Rank a reservation entry whose waitlist pools may be split/shuffled/padded.
+
+        The waitlist layout is canonicalized into one logical batch so mineral quality
+        scores and the final list are invariant to how the entry was partitioned. The
+        resulting canonical slate is archived through the idempotent audit ledger.
+        """
+        context = parse_booking_request(raw_request)
+        policy = self.cfg_vault.get_active_config()
+        outcome = self.waitlist_entry.rank(
+            context=context,
+            raw_waitlist=raw_waitlist,
+            policy=policy,
+            normalization=normalization,
+        )
+        bundle = self.audit_service.record_slate(
+            policy=policy,
+            fine_result=outcome.fine_result,
+            diversity_result=outcome.diversity_result,
+            rerank_result=outcome.rerank_result,
+            rejected_inputs=outcome.rejected_pools,
+            booking_utc_str=outcome.rerank_result.booking_utc,
+        )
+        return {
+            "slate": bundle.to_dict(),
+            "waitlist": outcome.to_dict(),
+            "fine_scoring": outcome.fine_result.to_dict(),
+            "diversity": outcome.diversity_result.to_dict(),
+            "freshness_rerank": outcome.rerank_result.to_dict(),
+        }
+
+    def rank_waitlist_batches(
+        self,
+        raw_request: dict[str, Any],
+        batch_layouts: Sequence[Any],
+        normalization: str = "whole_batch",
+    ) -> dict[str, Any]:
+        """Convenience alias: pass an explicit list of waitlist shards."""
+        return self.rank_waitlist(raw_request=raw_request, raw_waitlist=list(batch_layouts), normalization=normalization)
+
+    def benchmark_weekend_scoring(
+        self,
+        request_count: int = 10_000,
+        *,
+        seed: int = 2611,
+        requests: Sequence[dict[str, Any]] | None = None,
+        pools: Sequence[dict[str, Any]] | None = None,
+        output_path: str | Path | None = None,
+        memory_limit_mb: int = 32,
+    ) -> dict[str, Any]:
+        """Run the memory-bounded streaming weekend scoring benchmark."""
+        policy = self.cfg_vault.get_active_config()
+        parsed_pools: tuple[Any, ...] | None = None
+        if pools is not None:
+            parsed_pools, _rejected = parse_pool_catalog(list(pools))
+        report = run_weekend_scoring_batch(
+            request_count=request_count,
+            seed=seed,
+            policy=policy,
+            pools=parsed_pools,
+            requests=requests,
+            output_path=output_path,
+            memory_limit_mb=memory_limit_mb,
+        )
+        return report.to_dict()
+
+    def triage_temporary_closure(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Classify a weekend batch against a temporary closure and issue safe slates.
+
+        Accepts either ``{"closure": {...}, "requests": [...], "pools": [...]}`` or
+        ``{"closures": [...], ...}`` (one triage report per closure).
+        """
+        raw_requests = payload.get("requests")
+        if not isinstance(raw_requests, list) or not raw_requests:
+            raise BookingEntryError("ERR_INVALID_TRIAGE_REQUESTS", "Payload must include a non-empty 'requests' list.")
+        raw_pools = payload.get("pools")
+        if not isinstance(raw_pools, list) or not raw_pools:
+            raise BatherInputError("ERR_EMPTY_POOLS", "Triage payload must include a non-empty 'pools' array.", "pools")
+        mode = str(payload.get("mode", "classify"))
+        record_issued = bool(payload.get("record_issued", True))
+        policy = self.cfg_vault.get_active_config()
+
+        closures = payload.get("closures")
+        if not isinstance(closures, list) or not closures:
+            closure = payload.get("closure")
+            if closure is None:
+                raise BookingEntryError("ERR_INVALID_CLOSURE", "Payload must include 'closure' or 'closures'.")
+            closures = [closure]
+
+        reports = [
+            self.triage_service.triage(
+                closure=closure,
+                raw_requests=raw_requests,
+                raw_pools=raw_pools,
+                policy=policy,
+                mode=mode,
+                record_issued=record_issued,
+            ).to_dict()
+            for closure in closures
+        ]
+        if len(reports) == 1:
+            return reports[0]
+        return {"mode": mode, "closure_count": len(reports), "reports": reports}
+
+    # -- Naming aliases for the temporary-closure triage entry -----------------
+    def temporary_closure_triage(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self.triage_temporary_closure(payload)
+
+    def triage_closure(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self.triage_temporary_closure(payload)
+
+    def rank_booking_stream(
+        self,
+        raw_requests: Sequence[dict[str, Any]],
+        raw_pools: Sequence[dict[str, Any]],
+    ):
+        """Yield compact streaming score rows for a batch of reservations (bounded memory)."""
+        from hotspring_pool_rank.booking_entry.streaming_bench import iter_weekend_score_rows
+
+        candidates, _rejected = parse_pool_catalog(list(raw_pools))
+        policy = self.cfg_vault.get_active_config()
+        yield from iter_weekend_score_rows(iter(raw_requests), candidates, policy)
+
     def query_audit(self, limit: int = 20, slate_id: str | None = None) -> dict[str, Any]:
         policy = self.cfg_vault.get_active_config()
         return self.audit_service.query_slates(
@@ -172,11 +315,13 @@ class HotspringRequestHandler(BaseHTTPRequestHandler):
     def engine(self) -> HotspringRankingEngine:
         return self.server.engine  # type: ignore[attr-defined]
 
-    def _send_json(self, status: int, body: dict[str, Any]) -> None:
+    def _send_json(self, status: int, body: dict[str, Any], extra_headers: dict[str, str] | None = None) -> None:
         raw = json.dumps(body, ensure_ascii=False, indent=2).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(raw)))
+        for header_name, header_value in (extra_headers or {}).items():
+            self.send_header(header_name, header_value)
         self.end_headers()
         self.wfile.write(raw)
 
@@ -234,8 +379,90 @@ class HotspringRequestHandler(BaseHTTPRequestHandler):
             pools_obj = body.get("pools")
             try:
                 result = self.engine.rank_request(raw_request=req_obj, raw_pools=pools_obj)  # type: ignore[arg-type]
-                self._send_json(HTTPStatus.OK, result)
+                replay = bool(result.get("slate", {}).get("idempotent_replay"))
+                self._send_json(
+                    HTTPStatus.OK,
+                    result,
+                    extra_headers={"X-Idempotent-Replay": "true" if replay else "false"},
+                )
             except (BatherInputError, FineScoringError, DiversityMixError, FreshnessRerankError, AuditArchiveError) as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error_code": exc.error_code, "message": str(exc)})
+            return
+
+        if parsed.path in (
+            "/api/spring/rank/waitlist",
+            "/api/spring/waitlist/rank",
+            "/api/spring/waitlist",
+            "/api/spring/entry/rank",
+            "/api/spring/booking/entry",
+            "/api/spring/booking/waitlist",
+        ):
+            req_obj = body.get("request") if isinstance(body.get("request"), dict) else body
+            raw_waitlist = (
+                body.get("waitlist")
+                or body.get("waitlist_batches")
+                or body.get("batches")
+                or body.get("shards")
+                or body.get("pools")
+            )
+            normalization = str(body.get("normalization", "whole_batch"))
+            try:
+                result = self.engine.rank_waitlist(
+                    raw_request=req_obj,  # type: ignore[arg-type]
+                    raw_waitlist=raw_waitlist,
+                    normalization=normalization,
+                )
+                replay = bool(result.get("slate", {}).get("idempotent_replay"))
+                self._send_json(
+                    HTTPStatus.OK,
+                    result,
+                    extra_headers={"X-Idempotent-Replay": "true" if replay else "false"},
+                )
+            except (BatherInputError, FineScoringError, DiversityMixError, FreshnessRerankError,
+                    AuditArchiveError, BookingEntryError) as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error_code": exc.error_code, "message": str(exc)})
+            return
+
+        if parsed.path in (
+            "/api/spring/rank/batch",
+            "/api/spring/batch/rank",
+            "/api/spring/booking/batch",
+            "/api/spring/reservation/batch",
+        ):
+            requests_obj = body.get("requests")
+            pools_obj = body.get("pools")
+            try:
+                if not isinstance(requests_obj, list) or not isinstance(pools_obj, list):
+                    raise BookingEntryError(
+                        "ERR_INVALID_BATCH_PAYLOAD",
+                        "Batch endpoint requires 'requests' and 'pools' arrays.",
+                    )
+                count = int(body.get("request_count", len(requests_obj)))
+                result = self.engine.benchmark_weekend_scoring(
+                    request_count=count,
+                    requests=requests_obj,
+                    pools=pools_obj,
+                    seed=int(body.get("seed", 2611)),
+                    memory_limit_mb=int(body.get("memory_limit_mb", 32)),
+                )
+                self._send_json(HTTPStatus.OK, result)
+            except (BatherInputError, BookingEntryError, ValueError) as exc:
+                code = getattr(exc, "error_code", "ERR_INVALID_BATCH_PAYLOAD")
+                self._send_json(HTTPStatus.BAD_REQUEST, {"error_code": code, "message": str(exc)})
+            return
+
+        if parsed.path in (
+            "/api/spring/closure/triage",
+            "/api/spring/triage",
+            "/api/spring/closure/temporary",
+            "/api/spring/closure/temporary-closure",
+            "/api/spring/ops/triage",
+        ):
+            try:
+                result = self.engine.triage_temporary_closure(body)
+                self._send_json(HTTPStatus.OK, result)
+            except (BatherInputError, BookingEntryError, FineScoringError,
+                    DiversityMixError, FreshnessRerankError, AuditArchiveError) as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error_code": exc.error_code, "message": str(exc)})
             return
 

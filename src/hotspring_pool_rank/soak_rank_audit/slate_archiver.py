@@ -15,10 +15,22 @@ from hotspring_pool_rank.spring_div_mix.contracts import DiversityMixResult
 from .contracts import AuditArchiveError, AuditHealthSummary, SlateAuditBundle
 
 
-def compute_slate_id(request_id: str, config_hash: str, booking_utc: str) -> str:
-    """Derive deterministic slate identifier bound to request, config_hash, and booking time."""
-    raw = f"{request_id}|{config_hash}|{booking_utc}".encode("utf-8")
-    return "SLATE-" + hashlib.sha256(raw).hexdigest()[:16].upper()
+def compute_slate_id(
+    request_id: str,
+    config_hash: str,
+    booking_utc: str,
+    idempotency_scope: str = "",
+) -> str:
+    """Derive deterministic slate identifier bound to request, config_hash, and booking time.
+
+    ``idempotency_scope`` distinguishes operational overlays (e.g. a closure-adjusted
+    reroute) from the normal slate of the same request without weakening retry dedup
+    within one scope.
+    """
+    raw = f"{request_id}|{config_hash}|{booking_utc}"
+    if idempotency_scope:
+        raw = f"{raw}|scope={idempotency_scope}"
+    return "SLATE-" + hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16].upper()
 
 
 def assemble_audit_bundle(
@@ -28,6 +40,7 @@ def assemble_audit_bundle(
     rerank_result: FreshnessRerankResult | None,
     rejected_inputs: Sequence[dict[str, str]] = (),
     booking_utc_str: str = "",
+    idempotency_scope: str = "",
 ) -> SlateAuditBundle:
     """Assemble a config-hash-bound SlateAuditBundle from pipeline stage outputs."""
     if fine_result.config_hash != policy.config_hash:
@@ -57,7 +70,7 @@ def assemble_audit_bundle(
         status_code = "RANK_OK" if ranked_dicts else "NO_AVAILABLE_POOLS"
         b_utc = rerank_result.booking_utc
 
-    slate_id = compute_slate_id(fine_result.request_id, policy.config_hash, b_utc)
+    slate_id = compute_slate_id(fine_result.request_id, policy.config_hash, b_utc, idempotency_scope)
     return SlateAuditBundle(
         slate_id=slate_id,
         request_id=fine_result.request_id,
